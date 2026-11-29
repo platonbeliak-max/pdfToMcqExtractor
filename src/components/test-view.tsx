@@ -20,11 +20,14 @@ export interface TestItem {
   matching?: MatchingAnswer;
   /** Illustration shown above a regular (non-labelling) question. */
   imageId?: string;
+  /** Topic the question belongs to; used for per-topic tests. */
+  category?: string;
 }
 
 /** `slots` holds the chosen position number (sequence) or value (matching) per option key. */
 export type Answer = { picked: string[]; typed: string; labels?: Record<string, string>; slots?: Record<string, string> };
 export type TestMode = "all" | "text" | "fig";
+const ALL_TOPICS = "__all__";
 
 const byNumber = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key, undefined, { numeric: true });
 
@@ -47,15 +50,22 @@ export function buildPool(questions: StructuredQuestion[]): { pool: TestItem[]; 
     const key = dedupeKey(q);
     if (seen.has(key)) continue;
     seen.add(key);
+    const before = pool.length;
+    pushItem(q);
+    if (pool.length > before) pool[pool.length - 1].category = q.category;
+  }
+  return { pool, skipped };
+
+  function pushItem(q: StructuredQuestion) {
     const correct = answerKeys(q.answer?.key).filter((k) => q.options.some((o) => o.key === k));
     const textAnswer = !q.options.length ? (q.answer?.text || "").trim() : "";
     if (!hasAnswer(q)) {
       skipped++;
-      continue;
+      return;
     }
     if (q.sequence || q.matching) {
       pool.push({ id: q.id, text: q.question.text, options: q.options, correct: [], textAnswer: "", sequence: q.sequence, matching: q.matching, imageId: q.imageId });
-      continue;
+      return;
     }
     // A picture with an answer key is an ordinary question illustrated by it; only unkeyed pictures are labelling tasks.
     if (isFigureQuestion(q) && q.options.length >= 2 && (q.tags?.includes("figure") || !correct.length)) {
@@ -68,11 +78,10 @@ export function buildPool(questions: StructuredQuestion[]): { pool: TestItem[]; 
         textAnswer: "",
         figure: { imageId: q.imageId, captions: [...new Set(labels.map((o) => o.text))] },
       });
-      continue;
+      return;
     }
     pool.push({ id: q.id, text: q.question.text, options: q.options, correct, textAnswer, imageId: q.imageId });
   }
-  return { pool, skipped };
 }
 
 function expectedSlot(item: TestItem, key: string): string {
@@ -256,9 +265,20 @@ function TestRunner({
   const [mode, setMode] = useState<TestMode>(initialMode);
   const hasPicture = (it: TestItem) => !!(it.figure || it.imageId);
   const figCount = fullPool.filter(hasPicture).length;
-  const pool = useMemo(
+  const modePool = useMemo(
     () => fullPool.filter((it) => (mode === "all" ? true : mode === "fig" ? hasPicture(it) : !hasPicture(it))),
     [fullPool, mode],
+  );
+  const topics = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of modePool) if (it.category) counts.set(it.category, (counts.get(it.category) ?? 0) + 1);
+    return [...counts];
+  }, [modePool]);
+  const [topic, setTopic] = useState<string>(ALL_TOPICS);
+  const activeTopic = topic === ALL_TOPICS || topics.some(([name]) => name === topic) ? topic : ALL_TOPICS;
+  const pool = useMemo(
+    () => (activeTopic === ALL_TOPICS ? modePool : modePool.filter((it) => it.category === activeTopic)),
+    [modePool, activeTopic],
   );
 
   const [count, setCount] = useState<number>(20);
@@ -349,6 +369,33 @@ function TestRunner({
             <p className="text-sm text-amber-700 dark:text-amber-400 leading-relaxed">{t("testFigNone")}</p>
           )}
         </fieldset>
+
+        {topics.length > 1 && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">{t("testTopic")}</legend>
+            <div className="flex flex-col gap-2">
+              {[[ALL_TOPICS, modePool.length] as const, ...topics].map(([name, n]) => {
+                const on = activeTopic === name;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setTopic(name)}
+                    className={`min-h-11 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl text-left text-sm font-semibold border transition-colors ${
+                      on
+                        ? "bg-blue-600 border-blue-600 text-white"
+                        : "border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-500"
+                    }`}
+                  >
+                    <span className="text-pretty leading-snug">{name === ALL_TOPICS ? t("testTopicAll") : name}</span>
+                    <span className={`shrink-0 tabular-nums text-xs font-bold ${on ? "text-blue-100" : "text-slate-500 dark:text-slate-400"}`}>{n}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
 
         <fieldset className="flex flex-col gap-2">
           <legend className="text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">{t("testCount")}</legend>

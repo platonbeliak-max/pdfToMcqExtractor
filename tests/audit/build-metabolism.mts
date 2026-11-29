@@ -11,16 +11,34 @@
  */
 import fs from "node:fs";
 import type { MCQQuestion } from "../../src/types/question";
+import { ATTEMPTS, type TopicId } from "./attempts.mts";
 
 const [streamFile, moodleFile, outFile] = process.argv.slice(2);
 
+/** Topic headers as printed in the exam key; used only to recognise wrapped header lines. */
 const TOPICS: Record<string, string> = {
   "25": "Обмен веществ и энергии. Терморегуляция",
   "26": "Пищеварение в полости рта и желудка. Пищеварение в двенадцатиперстной кишке",
   "27": "Роль печени в пищеварении. Пищеварение в тонком и толстом кишечнике. Питание",
   "28": "Физиология выделения",
 };
-const topicLabel = (n: string) => `Тема ${n}. ${TOPICS[n]}`;
+
+/** Test topics, matching the five self-study tests of the course. */
+const LABELS: Record<TopicId, string> = {
+  met: "Обмен веществ и энергии. Питание",
+  thermo: "Терморегуляция",
+  mouth: "Пищеварение в полости рта и желудке",
+  gut: "Печень, поджелудочная железа, тонкий и толстый кишечник",
+  excr: "Физиология выделения",
+};
+const TOPIC_ORDER = Object.keys(LABELS) as TopicId[];
+const THERMO = /температ|тепл|терморег|термогенез|гипертерм|лихорад|оболочк|анаст|пойкил|гомойот|замерза|испарен|дрож/i;
+
+/** Source topic 25 mixes metabolism and thermoregulation; split it by subject. */
+function topicOf(source: string, question: string): string {
+  const id: TopicId = source === "25" ? (THERMO.test(question) ? "thermo" : "met") : source === "26" ? "mouth" : source === "27" ? "gut" : "excr";
+  return LABELS[id];
+}
 
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/gi, " ").trim();
 
@@ -103,7 +121,7 @@ function parseExam(text: string): MCQQuestion[] {
   for (const d of drafts) {
     if (!TOPICS[d.topic]) continue; // the spirogram item before Тема 25 (no picture) and the cut-off Тема 29 item
     const question = clean(d.question);
-    const base = { id: "", number: 0, question, category: topicLabel(d.topic), confidence: "high" as const, status: "answered" as const };
+    const base = { id: "", number: 0, question, category: topicOf(d.topic, question), confidence: "high" as const, status: "answered" as const };
     const coded = d.options.filter((o) => o.mark.startsWith("["));
     if (coded.length === 0) {
       const options = Object.fromEntries(d.options.map((o, i) => [letter(i), clean(o.text)]));
@@ -191,7 +209,7 @@ function prepareMoodle(list: MCQQuestion[]): MCQQuestion[] {
       ...fixed,
       question: clean(fixed.question),
       options,
-      category: topicLabel(moodleTopic(n)),
+      category: topicOf(moodleTopic(n), clean(fixed.question)),
       confidence: "high",
       status: "answered",
       explanation: undefined,
@@ -243,7 +261,19 @@ function validate(q: MCQQuestion): string | null {
 const exam = parseExam(fs.readFileSync(streamFile, "utf8"));
 const moodle = prepareMoodle(JSON.parse(fs.readFileSync(moodleFile, "utf8")) as MCQQuestion[]);
 
+const attempts = ATTEMPTS.map((q) => ({ ...q, category: LABELS[q.category as TopicId] }));
+const fromAttempt = new Set<MCQQuestion>(attempts);
+
+/** Legacy entries the attempt reviews proved broken; the attempts carry the corrected versions. */
+const SUPERSEDED: ((q: MCQQuestion) => boolean)[] = [
+  // option texts wrapped across rows ("...питательного" / "вещества Химический...")
+  (q) => norm(q.question) === "укажите правильное соответствие" && Object.values(q.options).some((o) => o.startsWith("вещества ")),
+  // keyed белки/углеводы = 5,6 ккал; the fully-scored attempt shows 4,0
+  (q) => norm(q.question).startsWith("физиологический калорический коэффициент для жиров белков и углеводов"),
+];
+
 const problems: string[] = [];
+const overridden: string[] = [];
 const merged: MCQQuestion[] = [];
 const seen = new Map<string, MCQQuestion>();
 const answerSig = (q: MCQQuestion) =>
@@ -255,35 +285,93 @@ const answerSig = (q: MCQQuestion) =>
         ? (q.correctAnswer ?? "").split(",").map((k) => norm(q.options[k])).sort().join("|")
         : norm(q.answerText ?? "");
 let duplicates = 0;
-for (const q of [...exam, ...moodle]) {
+let superseded = 0;
+for (const q of [...attempts, ...exam, ...moodle]) {
+  if (!fromAttempt.has(q) && SUPERSEDED.some((f) => f(q))) {
+    superseded++;
+    continue;
+  }
   const err = validate(q);
   if (err) problems.push(`${err}: ${q.question.slice(0, 90)}`);
   const key = `${norm(q.question)}#${Object.values(q.options).map(norm).sort().join("|")}`;
   const prev = seen.get(key);
   if (prev) {
     duplicates++;
-    if (answerSig(prev) !== answerSig(q)) problems.push(`conflicting keys between sources: ${q.question.slice(0, 90)}`);
+    if (answerSig(prev) !== answerSig(q)) {
+      if (fromAttempt.has(prev)) overridden.push(`${q.question.slice(0, 80)}\n    old: ${answerSig(q)}\n    new: ${answerSig(prev)}`);
+      else problems.push(`conflicting keys between sources: ${q.question.slice(0, 90)}`);
+    }
     continue;
   }
   seen.set(key, q);
   merged.push(q);
 }
 
+if (overridden.length) console.log(`attempt reviews corrected ${overridden.length} legacy keys:\n  ${overridden.join("\n  ")}`);
 if (problems.length) {
   console.error(`${problems.length} problems:\n${problems.join("\n")}`);
   process.exit(1);
 }
 
-const topicOrder = (q: MCQQuestion) => Object.keys(TOPICS).findIndex((t) => q.category === topicLabel(t));
+/* OCR twins of attempt questions: same stem and the same options up to look-alike letters and typos. */
+const fold = (s: string) =>
+  norm(s)
+    .replace(/[0-9₀-₉⁰-⁹]+/g, "")
+    .replace(/[a-z]/g, (c) => ({ a: "а", c: "с", e: "е", o: "о", p: "р", x: "х", k: "к", i: "l", h: "н" })[c] ?? c)
+    .replace(/\s+/g, " ")
+    .trim();
+function similar(a: string, b: string) {
+  if (a === b) return true;
+  const d: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0];
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const t = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = t;
+    }
+  }
+  return d[b.length] <= Math.max(2, Math.floor(Math.max(a.length, b.length) * 0.12));
+}
+const sameOptions = (a: MCQQuestion, b: MCQQuestion) => {
+  const x = Object.values(a.options).map(fold);
+  const y = Object.values(b.options).map(fold);
+  return x.length === y.length && x.every((o) => y.some((p) => similar(o, p)));
+};
+const twins = new Set<MCQQuestion>();
+for (const q of merged) {
+  if (fromAttempt.has(q)) continue;
+  const twin = merged.find((a) => fromAttempt.has(a) && similar(fold(a.question), fold(q.question)) && sameOptions(a, q));
+  if (twin) twins.add(q);
+}
+for (let i = merged.length - 1; i >= 0; i--) if (twins.has(merged[i])) merged.splice(i, 1);
+duplicates += twins.size;
+
+const topicOrder = (q: MCQQuestion) => TOPIC_ORDER.findIndex((t) => q.category === LABELS[t]);
+if (merged.some((q) => topicOrder(q) < 0)) throw new Error("question without a known topic");
 merged.sort((a, b) => topicOrder(a) - topicOrder(b));
+
+/* Same stem, different option set: kept as separate variants, listed for review. */
+const byStem = new Map<string, MCQQuestion[]>();
+for (const q of merged) byStem.set(norm(q.question), [...(byStem.get(norm(q.question)) ?? []), q]);
+const variants = [...byStem.values()].filter((l) => l.length > 1);
+if (process.env.SHOW_VARIANTS)
+  for (const l of variants) {
+    console.log(`\n# ${l[0].question}`);
+    for (const q of l) console.log(`   ${fromAttempt.has(q) ? "[A]" : "[ ]"} ${Object.values(q.options).join(" | ")}  =>  ${answerSig(q)}`);
+  }
 fs.writeFileSync(outFile, JSON.stringify(merged, null, 1));
 const count = (f: (q: MCQQuestion) => boolean) => merged.filter(f).length;
 console.log({
   exam: exam.length,
   moodle: moodle.length,
+  attempts: attempts.length,
   duplicates,
+  superseded,
+  variantGroups: variants.length,
   unique: merged.length,
-  perTopic: Object.fromEntries(Object.keys(TOPICS).map((t) => [t, count((q) => q.category === topicLabel(t))])),
+  perTopic: Object.fromEntries(TOPIC_ORDER.map((t) => [t, count((q) => q.category === LABELS[t])])),
   matching: count((q) => !!q.matching),
   ordering: count((q) => !!q.sequence),
   freeText: count((q) => !Object.keys(q.options).length),
