@@ -8,7 +8,17 @@ const SCORE_RE = new RegExp(
 const MOODLE_UI_RE =
   /(?:^|\s)(?:Отметить вопрос|Текст вопроса|Flag question|Question text|Выберите (?:один|одн[иу]|несколько) (?:или несколько )?(?:ответ(?:ов|а)?|вариант(?:ов|а)?)\s*:?|Select one or more\s*:?|Select one\s*:?)(?=\s|$)/gi;
 
-/** Removes Moodle score fragments ("Балл: 1,00", "Баллов: 1,00 из 1,00") and UI labels that leak into text. */
+// Moodle page footer: "◀︎ Предыдущий элемент ▶︎ В начало / Мои курсы / … / Контролирующий тест".
+const MOODLE_NAV_RE = /\s*(?:[◀◄]\uFE0E?[^]*)?(?:[▶►]\uFE0E?\s*)?(?:В начало|Home)\s*\/\s*(?:Мои курсы|My courses)[^]*$/i;
+const NAV_ARROWS_RE = /\s*[◀◄][^▶►]*[▶►]\uFE0E?\s*$/;
+
+/** Removes Moodle score fragments ("Балл: 1,00", "Баллов: 1,00 из 1,00"), UI labels and page navigation that leak into text. */
 export function stripScoreNoise(text: string): string {
-  return text.replace(SCORE_RE, " ").replace(MOODLE_UI_RE, " ").replace(/\s{2,}/g, " ").trim();
+  return text
+    .replace(MOODLE_NAV_RE, "")
+    .replace(NAV_ARROWS_RE, "")
+    .replace(SCORE_RE, " ")
+    .replace(MOODLE_UI_RE, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }

@@ -1,749 +1,116 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Navbar, PlatformTab } from "@/components/navbar";
-import { LandingHero } from "@/components/landing-hero";
+import { useEffect, useState } from "react";
+import { Navbar, type PlatformTab } from "@/components/navbar";
 import { PdfUploader } from "@/components/pdf-uploader";
 import { ExtractionProgressView } from "@/components/extraction-progress";
-import { StatsCard } from "@/components/stats-card";
-import { QuestionCard } from "@/components/question-card";
-import { QuestionEditor } from "@/components/question-editor";
-import { SearchBar, FilterOption } from "@/components/search-bar";
-import { ExportMenu } from "@/components/export-menu";
-import { PdfPreview } from "@/components/pdf-preview";
-import { useToast } from "@/components/toast";
-import { DashboardView } from "@/components/dashboard-view";
-import { QuestionBankView } from "@/components/question-bank-view";
-import { SvgEditorModal } from "@/components/svg-editor-modal";
+import { ReviewPanel } from "@/components/review-panel";
 import { TestView } from "@/components/test-view";
+import { useToast } from "@/components/toast";
 import { dedupeMcq, mergeIntoBank } from "@/lib/dedupe";
-import type { DocumentPart } from "@/lib/ingestion/to-mcq";
-import { useT } from "@/lib/i18n";
-import {
-  MCQQuestion,
-  StructuredQuestion,
-  DocumentRecord,
-  ExtractionStats,
-  ExtractionProgress,
-  toStructuredQuestion,
-  toMCQQuestion,
-} from "@/types/question";
-import { extractTextFromPDFClient, type ClientExtractionResult } from "@/lib/client-pdf-parser";
-import { parseMCQDocument } from "@/lib/question-parser";
-import {
-  loadSavedQuestions,
-  persistQuestions,
-  loadSavedDocuments,
-  registerDocument,
-  deleteDocumentWithQuestions,
-  clearAllStorage,
-} from "@/lib/question-store";
-import type { TestMode } from "@/components/test-view";
-import {
-  Sparkles,
-  FileText,
-  AlertCircle,
-  Eye,
-  EyeOff,
-  Layers,
-  CheckCircle,
-  Cpu,
-  BookOpen,
-  ArrowRight,
-  RefreshCw,
-  CheckCircle2,
-} from "lucide-react";
-import confetti from "canvas-confetti";
-import { isScrambledBijoyText } from "@/lib/text-normalizer";
-import { hasAnswer } from "@/lib/answerable";
-import { lookupAiAnswer, NoAnswerError, AiBillingError, AiRateLimitError, LOOKUP_VERSION } from "@/lib/ai-answer";
+import { extractFiles } from "@/lib/ingestion/extract-files";
+import { loadSavedQuestions, persistQuestions } from "@/lib/question-store";
+import { type MCQQuestion, type StructuredQuestion, type ExtractionProgress, toStructuredQuestion } from "@/types/question";
 
-const STORAGE_KEY = "pdf-mcq-saved-session";
+const SESSION_KEY = "colloq-review-session";
+
+interface ReviewSession {
+  questions: MCQQuestion[];
+  filename: string;
+  duplicates: number;
+}
 
 export default function Home() {
-  const [activeTab, setActiveTab] = useState<PlatformTab>("bank");
-
-  // Persistent Question Bank state
-  const [allQuestions, setAllQuestions] = useState<StructuredQuestion[]>([]);
-  const [testMode, setTestMode] = useState<TestMode>("all");
-  const [allDocuments, setAllDocuments] = useState<DocumentRecord[]>([]);
-
-  const [mergeInfo, setMergeInfo] = useState<{ found: number; unique: number; files: number } | null>(null);
-
-  // Current upload session state
-  const [pdfFile, setPdfFile] = useState<File | Blob | null>(null);
-  const [filename, setFilename] = useState<string>("exam-questions.pdf");
-  const [currentQuestions, setCurrentQuestions] = useState<MCQQuestion[]>([]);
-  const [stats, setStats] = useState<ExtractionStats | null>(null);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [isBijoyDetected, setIsBijoyDetected] = useState(false);
-  const [progress, setProgress] = useState<ExtractionProgress>({
-    step: "idle",
-    message: "",
-    percent: 0,
-  });
-  const [error, setError] = useState<string | null>(null);
-
-  // Split-screen & Selection state
-  const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
-  const [activePdfPage, setActivePdfPage] = useState<number>(1);
-  const [showPdfPreview, setShowPdfPreview] = useState<boolean>(true);
-
-  // Modals
-  const [editingQuestion, setEditingQuestion] = useState<MCQQuestion | null>(null);
-  const [svgStudioTarget, setSvgStudioTarget] = useState<StructuredQuestion | null>(null);
-
-  // Search & Filter within current extraction review
-  const [searchQuery, setSearchQuery] = useState("");
-  const [activeFilter, setActiveFilter] = useState<FilterOption>("all");
-
+  const [tab, setTab] = useState<PlatformTab>("test");
+  const [bank, setBank] = useState<StructuredQuestion[]>([]);
+  const [session, setSession] = useState<ReviewSession | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<ExtractionProgress>({ step: "idle", message: "", percent: 0 });
   const { showToast } = useToast();
-  const { t } = useT();
 
-  // Load saved session and persistent question bank on initial render
   useEffect(() => {
+    setBank(loadSavedQuestions());
     try {
-      const savedBank = loadSavedQuestions();
-      setAllQuestions(savedBank);
-
-      const savedDocs = loadSavedDocuments();
-      setAllDocuments(savedDocs);
-
-      const savedSession = localStorage.getItem(STORAGE_KEY);
-      if (savedSession) {
-        const parsed = JSON.parse(savedSession);
-        if (parsed.questions && parsed.questions.length > 0) {
-          setCurrentQuestions(parsed.questions);
-          setStats(parsed.stats || null);
-          setFilename(parsed.filename || "saved-mcq.pdf");
-        }
-      }
-
-    } catch (e) {
-      console.warn("Failed to load initial data:", e);
+      const saved = localStorage.getItem(SESSION_KEY);
+      if (saved) setSession(JSON.parse(saved) as ReviewSession);
+    } catch {
+      localStorage.removeItem(SESSION_KEY);
     }
   }, []);
 
-  const latestBankRef = useRef<StructuredQuestion[]>([]);
-  const autoRunningRef = useRef(false);
-  const autoFailedRef = useRef<Set<string>>(new Set());
-  const autoBlockedRef = useRef(false);
-  const unmountedRef = useRef(false);
-  const [autoKick, setAutoKick] = useState(0);
-  const [autoProgress, setAutoProgress] = useState<{ done: number; total: number } | null>(null);
-
-  useEffect(() => {
-    unmountedRef.current = false;
-    return () => {
-      unmountedRef.current = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    latestBankRef.current = allQuestions;
-    const isTarget = (q: StructuredQuestion) =>
-      (!hasAnswer(q) || (q.answerOrigin === "ai" && q.aiMode === "ai")) &&
-      (q.lookupVersion ?? 0) < LOOKUP_VERSION &&
-      !autoFailedRef.current.has(q.id) &&
-      q.question.text.trim().length >= 3;
-    if (autoRunningRef.current || autoBlockedRef.current) return;
-    const queued = allQuestions.filter(isTarget).length;
-    if (queued === 0) return;
-
-    autoRunningRef.current = true;
-    let done = 0;
-    let found = 0;
-    const total = queued;
-    setAutoProgress({ done, total });
-
-    const commit = (result: StructuredQuestion) => {
-      const next = latestBankRef.current.map((q) => (q.id === result.id ? result : q));
-      latestBankRef.current = next;
-      setAllQuestions(next);
-      persistQuestions(next);
-    };
-
-    const inFlight = new Set<string>();
-    const worker = async () => {
-      while (!unmountedRef.current && !autoBlockedRef.current) {
-        const target = latestBankRef.current.find((q) => isTarget(q) && !inFlight.has(q.id));
-        if (!target) break;
-        inFlight.add(target.id);
-        try {
-          commit(await lookupAiAnswer(target));
-          found++;
-        } catch (err) {
-          if (err instanceof NoAnswerError) {
-            const stripped =
-              target.aiMode === "ai"
-                ? { answer: null, answerOrigin: undefined, aiMode: undefined, aiSources: undefined, aiConfidence: undefined, explanation: undefined }
-                : {};
-            commit({ ...target, ...stripped, aiTried: true, lookupVersion: LOOKUP_VERSION });
-          } else if (err instanceof AiRateLimitError || err instanceof AiBillingError) {
-            autoBlockedRef.current = true;
-          } else {
-            autoFailedRef.current.add(target.id);
-          }
-        } finally {
-          inFlight.delete(target.id);
-        }
-        done++;
-        setAutoProgress({ done, total: Math.max(total, done) });
-      }
-    };
-
-    (async () => {
-      try {
-        await Promise.all(Array.from({ length: 3 }, worker));
-      } finally {
-        autoRunningRef.current = false;
-        if (!unmountedRef.current) {
-          setAutoProgress(null);
-          if (found > 0) showToast(t("autoAnswersDone", { n: found }), t("autoAnswersBody"), "success");
-          if (!autoBlockedRef.current && latestBankRef.current.some(isTarget)) setAutoKick((k) => k + 1);
-        }
-      }
-    })();
-  }, [allQuestions, autoKick]);
-
-  const handleUpdateBankQuestions = (updated: StructuredQuestion[]) => {
-    setAllQuestions(updated);
-    persistQuestions(updated);
+  const updateSession = (next: ReviewSession | null) => {
+    setSession(next);
+    if (next) localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+    else localStorage.removeItem(SESSION_KEY);
   };
 
-  const handleStartExtraction = async (
-    files: File[],
-    options: { useAi: boolean; apiKey?: string; useOcr: string }
-  ) => {
+  const handleFiles = async (files: File[], opts: { useOcr: string }) => {
     if (!files.length) return;
-    const total = files.length;
-    const name = total === 1 ? files[0].name : files.map((f) => f.name).join(", ");
-    setIsProcessing(true);
-    setError(null);
-    // Page links only make sense for a single source file.
-    setPdfFile(total === 1 ? files[0] : null);
-    setShowPdfPreview(total === 1);
-    setFilename(total === 1 ? name : t("filesSelected", { n: total }));
-    setActiveTab("upload");
-
+    setBusy(true);
+    setTab("upload");
     try {
-      const { extractDocumentPart, mergeDocumentParts } = await import("@/lib/ingestion/to-mcq");
-      const ocr = options.useOcr === "force" ? "force" : "auto";
-      const parts: DocumentPart[] = [];
-      const legacyQuestions: MCQQuestion[] = [];
-      const failed: string[] = [];
-      let totalPages = 0;
-      let isScanned = false;
-      let isBijoy = false;
-      const pct = (fileDone: number) => Math.min(90, Math.round(5 + (fileDone / total) * 85));
-
-      for (let i = 0; i < total; i++) {
-        const file = files[i];
-        setProgress({ step: "extracting", message: t("progFile", { i: i + 1, total, name: file.name }), percent: pct(i) });
-        const bytes = await file.arrayBuffer();
-        // The universal engine is primary; the legacy parser only runs for a file the engine finds nothing in.
-        const part = await extractDocumentPart(bytes.slice(0), i, {
-          ocr,
-          onProgress: (n, pages) =>
-            setProgress({
-              step: ocr === "force" ? "ocr" : "extracting",
-              message: t("progFilePage", { i: i + 1, total, n, pages }),
-              percent: pct(i + n / Math.max(1, pages)),
-            }),
-        }).catch((e) => {
-          console.warn(`Engine failed on ${file.name}, trying legacy parser:`, e);
-          return null;
-        });
-        if (part && (part.instances.length > 0 || part.figureQs.length > 0)) {
-          parts.push(part);
-          totalPages += part.pageCount;
-          continue;
-        }
-        const legacy: ClientExtractionResult = await extractTextFromPDFClient(bytes, () => undefined, {
-          forceOcr: ocr === "force",
-          lang: "rus+eng",
-        });
-        const found = legacy.success ? parseMCQDocument(legacy.pages, legacy.fullText) : [];
-        if (!found.length) failed.push(file.name);
-        legacyQuestions.push(...found);
-        totalPages += legacy.totalPages || part?.pageCount || 0;
-        isScanned ||= legacy.isScanned;
-        isBijoy ||= !!legacy.isBijoyScrambled;
+      const result = await extractFiles(files, { ocr: opts.useOcr === "force" ? "force" : "auto", onProgress: setProgress });
+      const questions = dedupeMcq(result.questions).map((q, i) => ({ ...q, number: i + 1 }));
+      for (const f of result.failed) showToast(`«${f.name}»`, f.reason, "error");
+      if (questions.length === 0) {
+        showToast("Вопросы не найдены", "Проверьте, что в файле есть нумерованные вопросы с вариантами ответа.", "info");
+        return;
       }
-
-      setProgress({ step: "detecting_questions", message: t("progMerging"), percent: 94 });
-      const merged = mergeDocumentParts(parts);
-      const foundTotal = merged.totalFound + legacyQuestions.length;
-      const extractedQuestions = dedupeMcq([...merged.questions, ...legacyQuestions]);
-
-      const computedStats: ExtractionStats = {
-        totalQuestions: extractedQuestions.length,
-        answeredCount: extractedQuestions.filter((q) => q.status === "answered").length,
-        unansweredCount: extractedQuestions.filter((q) => q.status === "missing_answer").length,
-        needsReviewCount: extractedQuestions.filter((q) => q.confidence === "needs-review").length,
-        totalPages: Math.max(1, totalPages),
-        isOcrUsed: isScanned,
-      };
-
-      setProgress({ step: "completed", message: t("progCompleted"), percent: 100 });
-      setCurrentQuestions(extractedQuestions);
-      setStats(computedStats);
-      setMergeInfo({ found: foundTotal, unique: extractedQuestions.length, files: total });
-      setIsBijoyDetected(
-        (isBijoy || extractedQuestions.some((q) => isScrambledBijoyText(q.question))) && options.useOcr !== "force"
-      );
-
-      const docRecord = registerDocument(
-        name,
-        files.reduce((s, f) => s + f.size, 0),
-        computedStats.totalPages,
-        extractedQuestions.length,
-        isScanned ? "scanned" : "text"
-      );
-      setAllDocuments(loadSavedDocuments());
-
-      const structuredItems = extractedQuestions.map((q) => toStructuredQuestion(q, docRecord.id, name));
-      const { bank: updatedBank } = mergeIntoBank(allQuestions, structuredItems);
-      setAllQuestions(updatedBank);
-      persistQuestions(updatedBank);
-
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          questions: extractedQuestions,
-          stats: computedStats,
-          filename: name,
-          updatedAt: new Date().toISOString(),
-        })
-      );
-
-      for (const f of failed) showToast(t("toastFileFailed", { name: f }), undefined, "error");
-      if (extractedQuestions.length > 0) {
-        confetti({
-          particleCount: 50,
-          spread: 70,
-          origin: { y: 0.6 },
-        });
-        showToast(
-          t("toastDoneT"),
-          t("toastMerged", { n: extractedQuestions.length, dup: Math.max(0, foundTotal - extractedQuestions.length) }),
-          "success"
-        );
-      } else {
-        showToast(t("toastNone"), t("toastNoneD"), "info");
-      }
-    } catch (err: unknown) {
+      updateSession({
+        questions,
+        filename: files.length === 1 ? files[0].name : `Файлов: ${files.length}`,
+        duplicates: Math.max(0, result.totalFound - questions.length),
+      });
+    } catch (err) {
       console.error("Extraction failed:", err);
-      const msg = t("errProcess");
-      setError(msg);
-      setProgress({ step: "error", message: msg, percent: 0 });
-      showToast(t("toastError"), msg, "error");
+      showToast("Не удалось обработать файл", "Попробуйте другой файл или режим распознавания скана.", "error");
     } finally {
-      setIsProcessing(false);
+      setBusy(false);
+      setProgress({ step: "idle", message: "", percent: 0 });
     }
   };
 
-  const handleSaveQuestion = (updated: MCQQuestion) => {
-    const nextQuestions = currentQuestions.map((q) => (q.id === updated.id ? updated : q));
-    setCurrentQuestions(nextQuestions);
-
-    // Update in allQuestions
-    const sq = toStructuredQuestion(updated);
-    const nextBank = allQuestions.map((q) => (q.id === sq.id ? sq : q));
-    setAllQuestions(nextBank);
-    persistQuestions(nextBank);
-
-    if (stats) {
-      const updatedStats: ExtractionStats = {
-        ...stats,
-        answeredCount: nextQuestions.filter((q) => q.status === "answered").length,
-        unansweredCount: nextQuestions.filter((q) => q.status === "missing_answer").length,
-        needsReviewCount: nextQuestions.filter((q) => q.confidence === "needs-review").length,
-      };
-      setStats(updatedStats);
-    }
-    showToast(t("toastSaved"), undefined, "success");
+  const handleSave = () => {
+    if (!session) return;
+    const items = session.questions.map((q) => toStructuredQuestion(q, undefined, session.filename));
+    const { bank: next } = mergeIntoBank(bank, items);
+    const added = next.length - bank.length;
+    setBank(next);
+    persistQuestions(next);
+    updateSession(null);
+    showToast("Сохранено в «Мои распознанные»", `Новых вопросов: ${added}. Повторов пропущено: ${items.length - added}.`, "success");
+    setTab("test");
   };
 
-  const handleDeleteQuestion = (id: string) => {
-    const nextQuestions = currentQuestions.filter((q) => q.id !== id);
-    setCurrentQuestions(nextQuestions);
-
-    const nextBank = allQuestions.filter((q) => q.id !== id);
-    setAllQuestions(nextBank);
-    persistQuestions(nextBank);
-
-    showToast(t("toastDeleted"), undefined, "info");
+  const handleDiscard = () => {
+    if (confirm("Удалить результат распознавания без сохранения?")) updateSession(null);
   };
-
-  const handleApproveAllCurrent = () => {
-    const approved = currentQuestions.map((q) => ({
-      ...q,
-      verificationStatus: "verified" as const,
-    }));
-    setCurrentQuestions(approved);
-
-    const approvedSQ = approved.map((q) => toStructuredQuestion(q));
-    const nextBank = allQuestions.map((q) => {
-      const match = approvedSQ.find((a) => a.id === q.id);
-      return match ? { ...q, status: "verified" as const } : q;
-    });
-    setAllQuestions(nextBank);
-    persistQuestions(nextBank);
-
-    showToast(t("toastApproved"), String(approved.length), "success");
-  };
-
-  const handleSelectQuestion = (q: MCQQuestion) => {
-    setSelectedQuestionId(q.id);
-    if (q.pageNumber) {
-      setActivePdfPage(q.pageNumber);
-    }
-  };
-
-  const handleResetSession = () => {
-    if (confirm(t("reset"))) {
-      setCurrentQuestions([]);
-      setStats(null);
-      setPdfFile(null);
-      setSelectedQuestionId(null);
-      setError(null);
-      setIsBijoyDetected(false);
-      setMergeInfo(null);
-      localStorage.removeItem(STORAGE_KEY);
-      setActiveTab("upload");
-      
-    }
-  };
-
-  const handleDeleteDocument = (doc: DocumentRecord) => {
-    if (!confirm(t("dDeleteConfirm", { name: doc.fileName }))) return;
-    const next = deleteDocumentWithQuestions(doc, allQuestions);
-    setAllDocuments(next.documents);
-    setAllQuestions(next.questions);
-  };
-
-  const handleClearAll = () => {
-    if (!confirm(t("dClearConfirm"))) return;
-    clearAllStorage(STORAGE_KEY);
-    setAllDocuments([]);
-    setAllQuestions([]);
-    setCurrentQuestions([]);
-    setStats(null);
-    setPdfFile(null);
-    setSelectedQuestionId(null);
-    setError(null);
-    setIsBijoyDetected(false);
-  };
-
-  const handleStartTest = (mode: TestMode) => {
-    setTestMode(mode);
-    setActiveTab("test");
-  };
-
-  // Filter & Search calculations for review screen
-  const filteredQuestions = useMemo(() => {
-    return currentQuestions.filter((q) => {
-      if (activeFilter === "answered" && q.status !== "answered") return false;
-      if (activeFilter === "missing_answer" && q.status !== "missing_answer") return false;
-      if (activeFilter === "needs_review" && q.confidence !== "needs-review") return false;
-      if (activeFilter === "high_confidence" && q.confidence !== "high") return false;
-
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase().trim();
-        const matchesNum = String(q.number).includes(query);
-        const matchesQuestion = q.question.toLowerCase().includes(query);
-        const matchesOptions = Object.values(q.options || {}).some((opt) =>
-          opt.toLowerCase().includes(query)
-        );
-        return matchesNum || matchesQuestion || matchesOptions;
-      }
-
-      return true;
-    });
-  }, [currentQuestions, activeFilter, searchQuery]);
-
-  const filterCounts = useMemo(() => {
-    return {
-      all: currentQuestions.length,
-      answered: currentQuestions.filter((q) => q.status === "answered").length,
-      missing_answer: currentQuestions.filter((q) => q.status === "missing_answer").length,
-      needs_review: currentQuestions.filter((q) => q.confidence === "needs-review").length,
-      high_confidence: currentQuestions.filter((q) => q.confidence === "high").length,
-    };
-  }, [currentQuestions]);
 
   return (
-  <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
-    {autoProgress && (
-      <div
-        role="status"
-        aria-live="polite"
-        className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] px-4 py-2 rounded-full bg-sky-600 text-white text-xs font-bold shadow-lg"
-      >
-        {t("autoAnswersRunning", { done: autoProgress.done, total: autoProgress.total })}
-      </div>
-    )}
-    <Navbar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        questionCount={allQuestions.length}
-        hasExtractedData={currentQuestions.length > 0}
-        onReset={handleResetSession}
-      />
+    <div className="min-h-dvh flex flex-col bg-slate-950 text-slate-100">
+      <Navbar activeTab={tab} onSelectTab={setTab} />
+      <main className="flex-1 w-full max-w-3xl mx-auto px-4 py-5 sm:py-8">
+        {tab === "test" && <TestView questions={bank} onGoUpload={() => setTab("upload")} />}
 
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
-        {/* VIEW A: DASHBOARD VIEW */}
-        {activeTab === "dashboard" && (
-          <DashboardView
-            questions={allQuestions}
-            documents={allDocuments}
-            onNavigateTab={setActiveTab}
-            onDeleteDocument={handleDeleteDocument}
-            onClearAll={handleClearAll}
-            onStartTest={handleStartTest}
-          />
-        )}
-
-        {/* VIEW B: QUESTION BANK VIEW */}
-        {activeTab === "bank" && (
-          <QuestionBankView
-            questions={allQuestions}
-            onUpdateQuestions={handleUpdateBankQuestions}
-            onViewSource={(p) => {
-              setActivePdfPage(p);
-              setActiveTab("upload");
-            }}
-          />
-        )}
-
-        {/* VIEW C: UPLOAD & EXTRACTION REVIEW WORKSPACE */}
-        {activeTab === "upload" && (
-          <div>
-            {/* Step 1: Upload Dropzone if no active extraction */}
-            {!isProcessing && currentQuestions.length === 0 && (
-              <div className="py-6 sm:py-12 space-y-12">
-                <LandingHero />
-
-                <PdfUploader
-                  onFilesSelect={(files, opts) => handleStartExtraction(files, opts)}
-                  isLoading={isProcessing}
-                />
-
-              </div>
-            )}
-
-            {/* Step 2: Processing indicator */}
-            {isProcessing && (
-              <div className="py-16 sm:py-24">
-                <ExtractionProgressView
-                  progress={progress}
-                  totalExtracted={currentQuestions.length}
-                />
-              </div>
-            )}
-
-            {/* Step 3: Split-Screen Review Workspace */}
-            {!isProcessing && currentQuestions.length > 0 && (
-              <div className="space-y-6">
-                {/* Stats Card */}
-                {stats && <StatsCard stats={stats} />}
-
-                {/* Toolbar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate max-w-[200px] sm:max-w-xs">
-                      {filename}
-                    </span>
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-semibold">
-                      {currentQuestions.length} {t("questions")}
-                    </span>
-                    {mergeInfo && mergeInfo.found > mergeInfo.unique && (
-                      <span className="text-xs text-slate-500 dark:text-slate-400">
-                        {t("toastMerged", { n: mergeInfo.unique, dup: mergeInfo.found - mergeInfo.unique })}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleApproveAllCurrent}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {t("approveAll")}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setShowPdfPreview(!showPdfPreview)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors"
-                    >
-                      {showPdfPreview ? (
-                        <>
-                          <EyeOff className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">{t("hidePdf")}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">{t("showPdf")}</span>
-                        </>
-                      )}
-                    </button>
-
-                    <ExportMenu questions={currentQuestions} filename={filename} />
-
-                    <button
-                      type="button"
-                      onClick={handleResetSession}
-                      className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                      title={t("newPdf")}
-                      aria-label={t("newPdf")}
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Split-Screen Review Container */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  {/* Left Column: PDF Preview */}
-                  {showPdfPreview && (
-                    <div className="lg:col-span-5 h-[650px] lg:sticky lg:top-20">
-                      <PdfPreview
-                        pdfFile={pdfFile}
-                        targetPage={activePdfPage}
-                        totalPages={stats?.totalPages || 1}
-                        onPageChange={(p) => setActivePdfPage(p)}
-                      />
-                    </div>
-                  )}
-
-                  {/* Right Column: Question Cards */}
-                  <div
-                    className={`${
-                      showPdfPreview ? "lg:col-span-7" : "lg:col-span-12"
-                    } space-y-4`}
-                  >
-                    <SearchBar
-                      searchQuery={searchQuery}
-                      onSearchChange={setSearchQuery}
-                      activeFilter={activeFilter}
-                      onFilterChange={setActiveFilter}
-                      counts={filterCounts}
-                    />
-
-                    {filteredQuestions.length === 0 ? (
-                      <div className="p-12 text-center rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-white/50 dark:bg-slate-900/50">
-                        <FileText className="w-8 h-8 text-slate-400 mx-auto mb-2" />
-                        <h4 className="font-bold text-slate-700 dark:text-slate-300 text-sm">
-                          {t("noMatch")}
-                        </h4>
-                      </div>
-                    ) : (
-                      <div className="space-y-3.5">
-                        {filteredQuestions.map((q) => (
-                          <QuestionCard
-                            key={q.id}
-                            question={q}
-                            isSelected={selectedQuestionId === q.id}
-                            onSelect={handleSelectQuestion}
-                            onEdit={(target) => setEditingQuestion(target)}
-                            onDelete={handleDeleteQuestion}
-                            onOpenSvg={(target) => setSvgStudioTarget(toStructuredQuestion(target))}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
+        {tab === "upload" && busy && (
+          <div className="py-12">
+            <ExtractionProgressView progress={progress} totalExtracted={0} />
           </div>
         )}
 
-        {activeTab === "test" && (
-          <TestView key={testMode} questions={allQuestions} initialMode={testMode} onGoUpload={() => setActiveTab("upload")} />
-        )}
+        {tab === "upload" && !busy && !session && <PdfUploader onFilesSelect={handleFiles} isLoading={busy} />}
 
-        {/* VIEW D: SVG STUDIO STANDALONE TAB */}
-        {activeTab === "svg-studio" && (
-          <div className="space-y-4">
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm">
-                  {t("svgStudioT")}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {t("svgStudioD")}
-                </p>
-              </div>
-            </div>
-
-            {allQuestions.length === 0 ? (
-              <div className="p-12 text-center rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <Sparkles className="w-10 h-10 text-amber-500 mx-auto mb-3" />
-                <h4 className="font-bold text-slate-800 dark:text-slate-200 text-sm">
-                  {t("svgNoneT")}
-                </h4>
-                <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-                  {t("svgNoneD")}
-                </p>
-                <button
-                  onClick={() => setActiveTab("upload")}
-                  className="mt-4 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
-                >
-                  {t("svgUploadNow")}
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                {allQuestions.map((q) => (
-                  <div
-                    key={q.id}
-                    onClick={() => setSvgStudioTarget(q)}
-                    className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500 cursor-pointer transition-all shadow-2xs hover:shadow-xs"
-                  >
-                    <div className="flex items-center justify-between text-xs font-bold mb-2">
-                      <span className="text-blue-600">{t("svgQ", { n: q.questionNumber })}</span>
-                      <span className="text-amber-500 flex items-center gap-1">
-                        <Sparkles className="w-3.5 h-3.5" /> SVG
-                      </span>
-                    </div>
-                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 line-clamp-2">
-                      {q.question.text}
-                    </p>
-                    <div className="mt-2 text-[10px] text-slate-400">
-                      {t("svgAns", { a: q.answer?.key || t("svgNoAns"), n: q.options.length })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        {tab === "upload" && !busy && session && (
+          <ReviewPanel
+            filename={session.filename}
+            duplicates={session.duplicates}
+            questions={session.questions}
+            onChange={(questions) => updateSession({ ...session, questions })}
+            onSave={handleSave}
+            onDiscard={handleDiscard}
+          />
         )}
       </main>
-
-      {/* Question Editor Modal */}
-      {editingQuestion && (
-        <QuestionEditor
-          question={editingQuestion}
-          isOpen={true}
-          onSave={handleSaveQuestion}
-          onClose={() => setEditingQuestion(null)}
-        />
-      )}
-
-      {/* SVG Studio Modal */}
-      {svgStudioTarget && (
-        <SvgEditorModal
-          question={svgStudioTarget}
-          isOpen={Boolean(svgStudioTarget)}
-          onClose={() => setSvgStudioTarget(null)}
-        />
-      )}
     </div>
   );
 }

@@ -772,18 +772,7 @@ const STORAGE = "pdf-bank-lang";
 
 export function LangProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>("ru");
-
-  useEffect(() => {
-    const saved = localStorage.getItem(STORAGE);
-    if (saved === "ru" || saved === "en") setLangState(saved);
-    else if (!navigator.language.toLowerCase().startsWith("ru")) setLangState("en");
-  }, []);
-
-  const setLang = useCallback((l: Lang) => {
-    setLangState(l);
-    localStorage.setItem(STORAGE, l);
-    document.documentElement.lang = l;
-  }, []);
+  const setLang = useCallback((l: Lang) => setLangState(l), []);
 
   const t = useCallback(
     (key: TKey, vars?: Record<string, string | number>) => {
@@ -804,23 +793,3 @@ export function useT() {
   return c;
 }
 
-export function LangSwitch({ className = "" }: { className?: string }) {
-  const { lang, setLang } = useT();
-  return (
-    <div role="group" aria-label="Language" className={`inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-xs font-bold ${className}`}>
-      {(["ru", "en"] as const).map((l) => (
-        <button
-          key={l}
-          type="button"
-          aria-pressed={lang === l}
-          onClick={() => setLang(l)}
-          className={`px-3 py-1.5 rounded-[10px] transition-colors ${
-            lang === l ? "bg-blue-600 text-white shadow-xs" : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-          }`}
-        >
-          {l === "ru" ? "Русский" : "English"}
-        </button>
-      ))}
-    </div>
-  );
-}

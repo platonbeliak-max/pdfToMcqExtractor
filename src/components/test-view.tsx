@@ -7,7 +7,7 @@ import { CheckCircle2, XCircle, RotateCcw, Play, ArrowRight, ClipboardList, Eye,
 import { FigureImage } from "./figure-image";
 import { dedupeKey, hasAnswer } from "@/lib/answerable";
 import { BaseSwitcher } from "./base-switcher";
-import { BUILT_IN_BANKS, useBuiltInBank, type BaseId } from "@/lib/built-in-banks";
+import { BUILT_IN_BANKS, MINE, useBuiltInBank, type BaseId } from "@/lib/built-in-banks";
 
 export interface TestItem {
   id: string;
@@ -204,17 +204,13 @@ export function TestView({
   initialMode?: TestMode;
 }) {
   const { t } = useT();
-  const [base, setBase] = useState<BaseId>(BUILT_IN_BANKS[0].id);
+  const [base, setBase] = useState<BaseId>(BUILT_IN_BANKS[0]?.id ?? MINE);
   const bank = useBuiltInBank(base);
-  const active = base === "mine" ? questions : bank.data ?? [];
-  const counts: Partial<Record<BaseId, number | null>> = { mine: questions.length };
-  if (base !== "mine") counts[base] = bank.data ? bank.data.length : null;
-  const picker = (
-    <div className="-mx-6 sm:-mx-8 -mt-2">
-      <BaseSwitcher active={base} onChange={setBase} counts={counts} showMine={questions.length > 0} />
-    </div>
-  );
-  if (base !== "mine" && !bank.data) {
+  const active = base === MINE ? questions : bank.data ?? [];
+  const counts: Partial<Record<BaseId, number | null>> = { [MINE]: questions.length };
+  if (base !== MINE) counts[base] = bank.data ? bank.data.length : null;
+  const picker = <BaseSwitcher active={base} onChange={setBase} counts={counts} showMine={questions.length > 0} />;
+  if (base !== MINE && !bank.data) {
     return (
       <div className="max-w-xl mx-auto p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col gap-6">
         {picker}

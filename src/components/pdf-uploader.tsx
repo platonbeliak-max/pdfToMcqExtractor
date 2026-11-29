@@ -3,6 +3,7 @@
 import React, { useState, useRef, DragEvent } from "react";
 import { UploadCloud, FileText, X, AlertCircle, Sparkles, Cpu, ArrowRight, Plus } from "lucide-react";
 import { useT } from "@/lib/i18n";
+import { ACCEPT_ATTR, sourceKind } from "@/lib/ingestion/text-input";
 
 type OcrMode = "auto" | "force" | "none";
 type Options = { useAi: boolean; apiKey?: string; useOcr: string };
@@ -28,8 +29,9 @@ export function PdfUploader({ onFilesSelect, isLoading }: PdfUploaderProps) {
     setError(null);
     const accepted: File[] = [];
     for (const file of Array.from(list)) {
-      const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-      if (!isPdf) setError(t("errType"));
+      const kind = sourceKind(file.name);
+      if (kind === "unsupported") setError(`«${file.name}» — этот формат не поддерживается.`);
+      else if (kind === "doc-legacy") setError(`«${file.name}» — старый формат .doc. Сохраните файл как .docx или PDF.`);
       else if (file.size === 0) setError(t("errEmpty"));
       else if (file.size > MAX_SIZE) setError(t("errSize"));
       else accepted.push(file);
@@ -64,7 +66,7 @@ export function PdfUploader({ onFilesSelect, isLoading }: PdfUploaderProps) {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".pdf,application/pdf"
+        accept={ACCEPT_ATTR}
         className="hidden"
         onChange={(e) => addFiles(e.target.files)}
         disabled={isLoading}
@@ -86,8 +88,10 @@ export function PdfUploader({ onFilesSelect, isLoading }: PdfUploaderProps) {
             <div className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 mb-4">
               <UploadCloud className="w-8 h-8" />
             </div>
-            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 text-balance">{t("dropTitle")}</h3>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md text-pretty leading-relaxed">{t("dropText")}</p>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 text-balance">Загрузите файлы с тестами</h3>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md text-pretty leading-relaxed">
+              PDF (текст или скан), Word (.docx), Excel (.xlsx, .xls, .csv), TXT, HTML. Можно несколько файлов сразу — повторы объединятся.
+            </p>
             <div className="mt-5 inline-flex items-center gap-2 min-h-11 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors">
               <FileText className="w-4 h-4" />
               {t("browse")}

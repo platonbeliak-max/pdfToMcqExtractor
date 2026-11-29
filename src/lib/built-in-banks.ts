@@ -3,23 +3,25 @@
 import useSWR from "swr";
 import type { StructuredQuestion } from "@/types/question";
 
-export const BUILT_IN_BANKS = [
-  { id: "phys", label: "bankPhys" },
-  { id: "physiology", label: "bankPhysiology" },
-] as const;
+export interface BuiltInBank {
+  id: string;
+  label: string;
+}
 
-export type BuiltInBankId = (typeof BUILT_IN_BANKS)[number]["id"];
-export type BaseId = BuiltInBankId | "mine";
+/** Shared banks shipped with the app (`public/banks/<id>.json`), prepared and checked from source files. */
+export const BUILT_IN_BANKS: readonly BuiltInBank[] = [];
+
+export type BaseId = string;
+export const MINE: BaseId = "mine";
 
 const fetchBank = async (url: string): Promise<StructuredQuestion[]> => {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`Не удалось загрузить базу (HTTP ${res.status})`);
   return ((await res.json()) as { questions: StructuredQuestion[] }).questions;
 };
 
 const SWR_OPTS = { revalidateOnFocus: false, revalidateIfStale: false } as const;
 
-/** Only the selected bank is downloaded; previously opened banks stay cached for instant switching. */
 export function useBuiltInBank(id: BaseId) {
-  return useSWR(id === "mine" ? null : `/banks/${id}.json`, fetchBank, SWR_OPTS);
+  return useSWR(id === MINE ? null : `/banks/${id}.json`, fetchBank, SWR_OPTS);
 }
