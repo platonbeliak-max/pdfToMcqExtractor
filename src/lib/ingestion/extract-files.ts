@@ -1,12 +1,17 @@
 import type { ExtractionProgress, MCQQuestion } from "@/types/question";
 import type { DocumentPart } from "./to-mcq";
-import { extractTextDocumentPart, sourceKind } from "./text-input";
+import { extractTextDocumentPart, readText, sourceKind } from "./text-input";
+import { answeredCount, parsePlainTest } from "./plain-test-parser";
 
 export interface ExtractFilesResult {
   questions: MCQQuestion[];
   totalFound: number;
   failed: { name: string; reason: string }[];
 }
+
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const dedupeKey = (q: MCQQuestion) =>
+  `${norm(q.question)}|${Object.values(q.options ?? {}).map(norm).sort().join("|")}`;
 
 function failureReason(err: unknown): string {
   const msg = err instanceof Error ? err.message : "";
@@ -25,6 +30,7 @@ export async function extractFiles(
   const total = files.length;
   const parts: DocumentPart[] = [];
   const legacy: MCQQuestion[] = [];
+  const plainQs: MCQQuestion[] = [];
   const failed: ExtractFilesResult["failed"] = [];
   const pct = (done: number) => Math.min(92, Math.round(4 + (done / total) * 88));
 
@@ -33,10 +39,21 @@ export async function extractFiles(
     const label = total > 1 ? `Файл ${i + 1} из ${total}: ${file.name}` : file.name;
     opts.onProgress({ step: "extracting", message: label, percent: pct(i) });
     try {
-      if (sourceKind(file.name) !== "pdf") {
-        const part = await extractTextDocumentPart(file, i);
-        if (part.instances.length === 0) failed.push({ name: file.name, reason: "Вопросы не распознаны." });
-        else parts.push(part);
+      const kind = sourceKind(file.name);
+      if (kind !== "pdf") {
+        if (kind === "doc-legacy") throw new Error("legacy-doc");
+        const text = await readText(file, kind);
+        if (!text.trim()) throw new Error("empty");
+        // Hand-written tests ("1. … а) … Ответ: а") parse best with the plain parser;
+        // exported Moodle pages parse best with the engine. Keep whichever finds more answers.
+        const plain = parsePlainTest(text);
+        const part = await extractTextDocumentPart(file, i).catch(() => null);
+        const engine = part ? mergeDocumentParts([part]).questions : [];
+        const usePlain = answeredCount(plain) > answeredCount(engine) ||
+          (answeredCount(plain) === answeredCount(engine) && plain.length >= engine.length);
+        if (usePlain && plain.length) plainQs.push(...plain);
+        else if (part && part.instances.length) parts.push(part);
+        else failed.push({ name: file.name, reason: "Вопросы не распознаны. Нужен формат: номер вопроса, варианты а) б) в), строка «Ответ: …»." });
         continue;
       }
       const bytes = await file.arrayBuffer();
@@ -69,9 +86,17 @@ export async function extractFiles(
 
   opts.onProgress({ step: "detecting_questions", message: "Объединение и удаление повторов", percent: 96 });
   const merged = mergeDocumentParts(parts);
+  const seen = new Set(merged.questions.map((q) => dedupeKey(q)));
+  const extra = [...plainQs, ...legacy].filter((q) => {
+    const k = dedupeKey(q);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  const questions = [...merged.questions, ...extra].map((q, idx) => ({ ...q, number: idx + 1 }));
   return {
-    questions: [...merged.questions, ...legacy],
-    totalFound: merged.totalFound + legacy.length,
+    questions,
+    totalFound: merged.totalFound + plainQs.length + legacy.length,
     failed,
   };
 }

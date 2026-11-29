@@ -91,7 +91,7 @@ export function sheetRowsToText(rows: unknown[][]): string {
   return cells.map((r) => r.filter(Boolean).join("\n")).join("\n\n");
 }
 
-async function readText(file: File, kind: SourceKind): Promise<string> {
+export async function readText(file: File, kind: SourceKind): Promise<string> {
   if (kind === "docx") {
     const mammoth = (await import("mammoth")).default;
     const { value } = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
