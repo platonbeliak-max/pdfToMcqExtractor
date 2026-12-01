@@ -4,7 +4,7 @@ const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").replace(/[.,;:!
 
 /** Same question re-extracted from another attempt collapses onto one key. */
 export function dedupeKey(q: StructuredQuestion): string {
-  return norm(q.question.text) + "|" + q.options.map((o) => norm(o.text)).sort().join("|");
+  return norm(q.question.text) + "|" + q.options.map((o) => norm(o.text)).sort().join("|") + "|" + (q.imageId ?? "");
 }
 
 /** Single source of truth for "can be tested": overview, bank filter and test all use this. */
