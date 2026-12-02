@@ -22,10 +22,12 @@ export interface TestItem {
   imageId?: string;
   /** Topic the question belongs to; used for per-topic tests. */
   category?: string;
+  /** Long-form answer: shown against a model answer and graded by the user. */
+  essay?: boolean;
 }
 
-/** `slots` holds the chosen position number (sequence) or value (matching) per option key. */
-export type Answer = { picked: string[]; typed: string; labels?: Record<string, string>; slots?: Record<string, string> };
+/** `slots` holds the chosen position number (sequence) or value (matching) per option key; `self` is the essay self-grade. */
+export type Answer = { picked: string[]; typed: string; labels?: Record<string, string>; slots?: Record<string, string>; self?: boolean };
 export type TestMode = "all" | "text" | "fig";
 const ALL_TOPICS = "__all__";
 
@@ -80,7 +82,8 @@ export function buildPool(questions: StructuredQuestion[]): { pool: TestItem[]; 
       });
       return;
     }
-    pool.push({ id: q.id, text: q.question.text, options: q.options, correct, textAnswer, imageId: q.imageId });
+    const essay = !q.options.length && !!q.tags?.includes("essay");
+    pool.push({ id: q.id, text: q.question.text, options: q.options, correct, textAnswer, imageId: q.imageId, ...(essay ? { essay } : {}) });
   }
 }
 
@@ -148,6 +151,7 @@ export function blankAnswers(item: TestItem): string[] | null {
 
 export function isRight(item: TestItem, a: Answer | undefined): boolean {
   if (!a) return false;
+  if (item.essay) return a.self === true;
   const blanks = blankAnswers(item);
   if (blanks) return blanks.every((w, i) => textMatches(a.labels?.[`b${i}`] ?? "", w));
   if (item.sequence || item.matching) return item.options.every((o) => slotRight(item, a, o.key));
@@ -487,7 +491,8 @@ function TestRunner({
   };
   const structured = !!(item.sequence || item.matching);
   const blanks = blankAnswers(item);
-  const hint = hintText(item, t);
+  const hint = item.essay ? [] : hintText(item, t);
+  const grade = (self: boolean) => setAnswers({ ...answers, [item.id]: { ...ans, self } });
   const hintOpen = !!hints[item.id];
   const toggleHint = () => {
     const nextHints = { ...hints };
@@ -500,7 +505,9 @@ function TestRunner({
   const setBlank = (i: number, value: string) =>
     setAnswers({ ...answers, [item.id]: { ...ans, labels: { ...ans.labels, [`b${i}`]: value } } });
   const textParts = blanks ? item.text.split(BLANK) : [];
-  const canCheck = blanks
+  const canCheck = item.essay
+    ? true
+    : blanks
     ? blanks.every((_, i) => ans.labels?.[`b${i}`]?.trim())
     : structured
     ? item.options.every((o) => ans.slots?.[o.key])
@@ -762,7 +769,45 @@ function TestRunner({
               );
             })}
           </div>
-        ) : blanks ? null : (
+        ) : blanks ? null : item.essay ? (
+          <div className="flex flex-col gap-3">
+            <label htmlFor="essay" className="text-sm font-bold text-slate-700 dark:text-slate-300">{t("essayYourAnswer")}</label>
+            <textarea
+              id="essay"
+              value={ans.typed}
+              disabled={checked}
+              rows={5}
+              onChange={(e) => setAnswers({ ...answers, [item.id]: { ...ans, typed: e.target.value } })}
+              className="px-4 py-3 rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-transparent text-base leading-relaxed text-slate-900 dark:text-slate-100 focus:border-blue-600 outline-none resize-y"
+            />
+            {checked && (
+              <div className="flex flex-col gap-3 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-4">
+                <p className="text-xs font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">{t("essayModel")}</p>
+                <p className="text-sm leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-line">{item.textAnswer}</p>
+                {!wasRevealed && (
+                  <div className="flex gap-2" role="group" aria-label={t("essaySelfGrade")}>
+                    <button
+                      type="button"
+                      aria-pressed={ans.self === true}
+                      onClick={() => grade(true)}
+                      className={`flex-1 min-h-11 rounded-xl border-2 font-bold text-sm ${ans.self === true ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-600/50 text-emerald-700 dark:text-emerald-400"}`}
+                    >
+                      {t("essayKnew")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={ans.self === false}
+                      onClick={() => grade(false)}
+                      className={`flex-1 min-h-11 rounded-xl border-2 font-bold text-sm ${ans.self === false ? "border-red-600 bg-red-600 text-white" : "border-red-600/50 text-red-700 dark:text-red-400"}`}
+                    >
+                      {t("essayDidnt")}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
           <div className="flex flex-col gap-2">
             <label htmlFor="typed" className="text-sm font-bold text-slate-700 dark:text-slate-300">{t("answer")}</label>
             <input
@@ -787,7 +832,7 @@ function TestRunner({
 
         <div className="flex items-center justify-between gap-3 pt-1">
           <span aria-live="polite" className={`text-sm font-bold ${right ? "text-emerald-600" : wasRevealed ? "text-amber-600" : "text-red-600"}`}>
-            {checked ? (wasRevealed ? t("testRevealed") : right ? t("testRight") : t("testWrong")) : ""}
+            {checked ? (wasRevealed ? t("testRevealed") : item.essay && ans.self === undefined ? "" : right ? t("testRight") : t("testWrong")) : ""}
           </span>
           {!checked && (
             <button
