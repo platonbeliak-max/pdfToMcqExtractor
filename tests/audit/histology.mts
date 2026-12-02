@@ -361,4 +361,23 @@ const FACE: MCQQuestion[] = [
   ], ["ушно-височный нерв"], "mdl-img-l15zvz1syn4er"),
 ];
 
-export const HISTOLOGY: MCQQuestion[] = [...MALF, ...MORPH, ...SKULL, ...FACE];
+export const TOPOGRAPHIC: MCQQuestion[] = [...SKULL, ...FACE];
+export const HISTOLOGY: MCQQuestion[] = [...MALF, ...MORPH];
+
+/**
+ * Typed-answer drill: every fill-in item, plus each labelled structure of the figure questions
+ * ("Назовите структуры, обозначенные цифрами") as its own blank, since those are answered by name.
+ */
+export const HISTOLOGY_OPEN: MCQQuestion[] = HISTOLOGY.flatMap((q) => {
+  if (!q.matching) return q.options && Object.keys(q.options).length ? [] : [q];
+  if (!q.imageId) return [];
+  return Object.entries(q.options).map(([k, label]) => ({
+    ...q,
+    question: `${q.question.replace(/[:.]?\s*$/, "")} — ${label}: ___`,
+    options: {},
+    correctAnswer: null,
+    matching: undefined,
+    tags: undefined,
+    answerText: q.matching!.pairs[k],
+  }));
+});

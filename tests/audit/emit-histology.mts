@@ -5,9 +5,10 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { HISTOLOGY } from "./histology.mts";
+import { HISTOLOGY as FULL, HISTOLOGY_OPEN } from "./histology.mts";
 
-const [outFile, figDir] = process.argv.slice(2);
+const [outFile, figDir, set = "full"] = process.argv.slice(2);
+const HISTOLOGY = set === "open" ? HISTOLOGY_OPEN : FULL;
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ").trim();
 const errors: string[] = [];
 const seen = new Map<string, string>();
