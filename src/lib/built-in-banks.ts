@@ -9,7 +9,7 @@ export interface BuiltInBank {
 }
 
 /** Shared banks shipped with the app (`public/banks/<id>.json`), prepared and checked from source files. */
-export const BUILT_IN_BANKS: readonly BuiltInBank[] = [];
+export const BUILT_IN_BANKS: readonly BuiltInBank[] = [{ id: "topanat", label: "Топографическая анатомия" }];
 
 export type BaseId = string;
 export const MINE: BaseId = "mine";
