@@ -119,7 +119,7 @@ const DICT = {
     hAddQ: "Добавить свой вопрос вручную",
     hImportCsv: "Загрузить вопросы из таблицы CSV (Excel, Google Таблицы)",
     hExportCsv: "Скачать вопросы таблицей CSV. Если отмечены галочкой, скачаются только они",
-    hBulkSvg: "Скачать архив ZIP с SVG-карто����ками всех (или отмеченных) вопросов",
+    hBulkSvg: "Скачать архив ZIP с SVG-карто������ками всех (или отмеченных) вопросов",
     hSource: "Открыть страницу PDF, откуда взят вопрос",
     hFAll: "Показать все вопросы",
     hFApproved: "Вопросы, которые вы отметили как проверенные",
@@ -157,6 +157,11 @@ const DICT = {
     aiBilling: "ИИ-поиск не настроен: добавьте ключ GROQ_API_KEY в переменных проекта",
   aiRateLimit: "Достигнут лимит бесплатного тарифа Groq. Подождите минуту и повторите — найденные ответы уже сохранены",
     testShowAnswer: "Показать ответ",
+    essayYourAnswer: "Ваш ответ (можно кратко)",
+    essayModel: "Эталонный ответ",
+    essaySelfGrade: "Оцените себя",
+    essayKnew: "Знал(а)",
+    essayDidnt: "Не знал(а)",
     testRevealed: "Ответ показан",
     bankShowAns: "Показать ответы",
     bankHideAns: "Скрыть ответы",
@@ -182,6 +187,8 @@ const DICT = {
     testFinish: "Завершить",
     testNext: "Дальше",
     testCheck: "Проверить",
+    testTopic: "Тема",
+    testTopicAll: "Полный тест — все темы",
     testMode: "Какие вопросы",
     testModeAll: "Все",
     testModeText: "Только текстовые",
@@ -209,6 +216,7 @@ const DICT = {
     bankAnatomy: "Коллок «Шея» (физа + аната)",
     bankPhysiology: "Все тесты ЕТЕСТА (физиология)",
   bankEtest2: "Все тесты ЕТЕСТА 2",
+  bankPhys: "Физиология: дыхание и ССС (ЕТЕСТ 2 + экзамен)",
   bankPhysExam4: "Экзамен по физиологии",
   testHint: "Подсказка",
   testHintHide: "Скрыть подсказку",
@@ -347,7 +355,7 @@ const DICT = {
     svgUploadNow: "Загрузить PDF",
     bkApprovedT: "Вопрос подтверждён",
     bkApprovedD: "Вопрос отмечен как проверенный",
-    bkDeletedT: "Вопрос удалён",
+    bkDeletedT: "Вопрос уд��лён",
     bkDeletedD: "Вопрос убран из базы",
     bkBulkApprovedT: "Подтверждено",
     bkBulkApprovedD: "Подтверждено вопросов: {n}",
@@ -532,6 +540,11 @@ const DICT = {
     aiBilling: "AI lookup isn't configured: add GROQ_API_KEY in the project variables",
   aiRateLimit: "Groq free-tier limit reached. Wait a minute and retry — answers found so far are saved",
     testShowAnswer: "Show answer",
+    essayYourAnswer: "Your answer (a short one is fine)",
+    essayModel: "Model answer",
+    essaySelfGrade: "Grade yourself",
+    essayKnew: "I knew it",
+    essayDidnt: "I didn't",
     testRevealed: "Answer revealed",
     bankShowAns: "Show answers",
     bankHideAns: "Hide answers",
@@ -557,6 +570,8 @@ const DICT = {
     testFinish: "Finish",
     testNext: "Next",
     testCheck: "Check",
+    testTopic: "Topic",
+    testTopicAll: "Full test — all topics",
     testMode: "Questions to include",
     testModeAll: "All",
     testModeText: "Text only",
@@ -584,6 +599,7 @@ const DICT = {
     bankAnatomy: "Neck colloquium (phys + anat)",
     bankPhysiology: "All ETEST tests (physiology)",
   bankEtest2: "All ETEST tests 2",
+  bankPhys: "Physiology: respiration & cardiovascular (ETEST 2 + exam)",
   bankPhysExam4: "Physiology exam",
   testHint: "Hint",
   testHintHide: "Hide hint",
@@ -770,18 +786,7 @@ const STORAGE = "pdf-bank-lang";
 
 export function LangProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>("ru");
-
-  useEffect(() => {
-    const saved = localStorage.getItem(STORAGE);
-    if (saved === "ru" || saved === "en") setLangState(saved);
-    else if (!navigator.language.toLowerCase().startsWith("ru")) setLangState("en");
-  }, []);
-
-  const setLang = useCallback((l: Lang) => {
-    setLangState(l);
-    localStorage.setItem(STORAGE, l);
-    document.documentElement.lang = l;
-  }, []);
+  const setLang = useCallback((l: Lang) => setLangState(l), []);
 
   const t = useCallback(
     (key: TKey, vars?: Record<string, string | number>) => {
@@ -802,23 +807,3 @@ export function useT() {
   return c;
 }
 
-export function LangSwitch({ className = "" }: { className?: string }) {
-  const { lang, setLang } = useT();
-  return (
-    <div role="group" aria-label="Language" className={`inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-xs font-bold ${className}`}>
-      {(["ru", "en"] as const).map((l) => (
-        <button
-          key={l}
-          type="button"
-          aria-pressed={lang === l}
-          onClick={() => setLang(l)}
-          className={`px-3 py-1.5 rounded-[10px] transition-colors ${
-            lang === l ? "bg-blue-600 text-white shadow-xs" : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-          }`}
-        >
-          {l === "ru" ? "Русский" : "English"}
-        </button>
-      ))}
-    </div>
-  );
-}

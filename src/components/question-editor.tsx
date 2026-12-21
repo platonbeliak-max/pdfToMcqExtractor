@@ -72,12 +72,16 @@ export function QuestionEditor({
       ? "missing_answer"
       : "needs_review";
 
+    const filledOptions = Object.fromEntries(
+      Object.entries(options).filter(([, value]) => value.trim() !== "")
+    );
+
     onSave({
       ...question,
       question: questionText.trim(),
-      options,
-      correctAnswer,
-      answerText: correctAnswer ? options[correctAnswer] : undefined,
+      options: filledOptions,
+      correctAnswer: hasAnswer ? correctAnswer : null,
+      answerText: hasAnswer && correctAnswer ? options[correctAnswer] : undefined,
       confidence,
       status,
       verificationStatus: "verified",

@@ -7,7 +7,7 @@ import { CheckCircle2, XCircle, RotateCcw, Play, ArrowRight, ClipboardList, Eye,
 import { FigureImage } from "./figure-image";
 import { dedupeKey, hasAnswer } from "@/lib/answerable";
 import { BaseSwitcher } from "./base-switcher";
-import { BUILT_IN_BANKS, useBuiltInBank, type BaseId } from "@/lib/built-in-banks";
+import { BUILT_IN_BANKS, MINE, useBuiltInBank, type BaseId } from "@/lib/built-in-banks";
 
 export interface TestItem {
   id: string;
@@ -20,11 +20,16 @@ export interface TestItem {
   matching?: MatchingAnswer;
   /** Illustration shown above a regular (non-labelling) question. */
   imageId?: string;
+  /** Topic the question belongs to; used for per-topic tests. */
+  category?: string;
+  /** Long-form answer: shown against a model answer and graded by the user. */
+  essay?: boolean;
 }
 
-/** `slots` holds the chosen position number (sequence) or value (matching) per option key. */
-export type Answer = { picked: string[]; typed: string; labels?: Record<string, string>; slots?: Record<string, string> };
+/** `slots` holds the chosen position number (sequence) or value (matching) per option key; `self` is the essay self-grade. */
+export type Answer = { picked: string[]; typed: string; labels?: Record<string, string>; slots?: Record<string, string>; self?: boolean };
 export type TestMode = "all" | "text" | "fig";
+const ALL_TOPICS = "__all__";
 
 const byNumber = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.key, undefined, { numeric: true });
 
@@ -47,15 +52,22 @@ export function buildPool(questions: StructuredQuestion[]): { pool: TestItem[]; 
     const key = dedupeKey(q);
     if (seen.has(key)) continue;
     seen.add(key);
+    const before = pool.length;
+    pushItem(q);
+    if (pool.length > before) pool[pool.length - 1].category = q.category;
+  }
+  return { pool, skipped };
+
+  function pushItem(q: StructuredQuestion) {
     const correct = answerKeys(q.answer?.key).filter((k) => q.options.some((o) => o.key === k));
     const textAnswer = !q.options.length ? (q.answer?.text || "").trim() : "";
     if (!hasAnswer(q)) {
       skipped++;
-      continue;
+      return;
     }
     if (q.sequence || q.matching) {
       pool.push({ id: q.id, text: q.question.text, options: q.options, correct: [], textAnswer: "", sequence: q.sequence, matching: q.matching, imageId: q.imageId });
-      continue;
+      return;
     }
     // A picture with an answer key is an ordinary question illustrated by it; only unkeyed pictures are labelling tasks.
     if (isFigureQuestion(q) && q.options.length >= 2 && (q.tags?.includes("figure") || !correct.length)) {
@@ -68,11 +80,11 @@ export function buildPool(questions: StructuredQuestion[]): { pool: TestItem[]; 
         textAnswer: "",
         figure: { imageId: q.imageId, captions: [...new Set(labels.map((o) => o.text))] },
       });
-      continue;
+      return;
     }
-    pool.push({ id: q.id, text: q.question.text, options: q.options, correct, textAnswer, imageId: q.imageId });
+    const essay = !q.options.length && !!q.tags?.includes("essay");
+    pool.push({ id: q.id, text: q.question.text, options: q.options, correct, textAnswer, imageId: q.imageId, ...(essay ? { essay } : {}) });
   }
-  return { pool, skipped };
 }
 
 function expectedSlot(item: TestItem, key: string): string {
@@ -139,6 +151,7 @@ export function blankAnswers(item: TestItem): string[] | null {
 
 export function isRight(item: TestItem, a: Answer | undefined): boolean {
   if (!a) return false;
+  if (item.essay) return a.self === true;
   const blanks = blankAnswers(item);
   if (blanks) return blanks.every((w, i) => textMatches(a.labels?.[`b${i}`] ?? "", w));
   if (item.sequence || item.matching) return item.options.every((o) => slotRight(item, a, o.key));
@@ -147,7 +160,7 @@ export function isRight(item: TestItem, a: Answer | undefined): boolean {
     const p = [...a.picked].sort().join(",");
     return p === [...item.correct].sort().join(",");
   }
-  return textMatches(a.typed, item.textAnswer);
+  return item.textAnswer.split(/\s+\/\s+/).some((variant) => textMatches(a.typed, variant));
 }
 
 function editDistance(a: string, b: string): number {
@@ -204,17 +217,13 @@ export function TestView({
   initialMode?: TestMode;
 }) {
   const { t } = useT();
-  const [base, setBase] = useState<BaseId>(BUILT_IN_BANKS[0].id);
+  const [base, setBase] = useState<BaseId>(BUILT_IN_BANKS[0]?.id ?? MINE);
   const bank = useBuiltInBank(base);
-  const active = base === "mine" ? questions : bank.data ?? [];
-  const counts: Partial<Record<BaseId, number | null>> = { mine: questions.length };
-  if (base !== "mine") counts[base] = bank.data ? bank.data.length : null;
-  const picker = (
-    <div className="-mx-6 sm:-mx-8 -mt-2">
-      <BaseSwitcher active={base} onChange={setBase} counts={counts} showMine={questions.length > 0} />
-    </div>
-  );
-  if (base !== "mine" && !bank.data) {
+  const active = base === MINE ? questions : bank.data ?? [];
+  const counts: Partial<Record<BaseId, number | null>> = { [MINE]: questions.length };
+  if (base !== MINE) counts[base] = bank.data ? bank.data.length : null;
+  const picker = <BaseSwitcher active={base} onChange={setBase} counts={counts} showMine={questions.length > 0} />;
+  if (base !== MINE && !bank.data) {
     return (
       <div className="max-w-xl mx-auto p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col gap-6">
         {picker}
@@ -260,9 +269,20 @@ function TestRunner({
   const [mode, setMode] = useState<TestMode>(initialMode);
   const hasPicture = (it: TestItem) => !!(it.figure || it.imageId);
   const figCount = fullPool.filter(hasPicture).length;
-  const pool = useMemo(
+  const modePool = useMemo(
     () => fullPool.filter((it) => (mode === "all" ? true : mode === "fig" ? hasPicture(it) : !hasPicture(it))),
     [fullPool, mode],
+  );
+  const topics = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of modePool) if (it.category) counts.set(it.category, (counts.get(it.category) ?? 0) + 1);
+    return [...counts];
+  }, [modePool]);
+  const [topic, setTopic] = useState<string>(ALL_TOPICS);
+  const activeTopic = topic === ALL_TOPICS || topics.some(([name]) => name === topic) ? topic : ALL_TOPICS;
+  const pool = useMemo(
+    () => (activeTopic === ALL_TOPICS ? modePool : modePool.filter((it) => it.category === activeTopic)),
+    [modePool, activeTopic],
   );
 
   const [count, setCount] = useState<number>(20);
@@ -354,6 +374,33 @@ function TestRunner({
           )}
         </fieldset>
 
+        {topics.length > 1 && (
+          <fieldset className="flex flex-col gap-2">
+            <legend className="text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">{t("testTopic")}</legend>
+            <div className="flex flex-col gap-2">
+              {[[ALL_TOPICS, modePool.length] as const, ...topics].map(([name, n]) => {
+                const on = activeTopic === name;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setTopic(name)}
+                    className={`min-h-11 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl text-left text-sm font-semibold border transition-colors ${
+                      on
+                        ? "bg-blue-600 border-blue-600 text-white"
+                        : "border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-500"
+                    }`}
+                  >
+                    <span className="text-pretty leading-snug">{name === ALL_TOPICS ? t("testTopicAll") : name}</span>
+                    <span className={`shrink-0 tabular-nums text-xs font-bold ${on ? "text-blue-100" : "text-slate-500 dark:text-slate-400"}`}>{n}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+
         <fieldset className="flex flex-col gap-2">
           <legend className="text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">{t("testCount")}</legend>
           <div className="flex flex-wrap gap-2">
@@ -444,7 +491,8 @@ function TestRunner({
   };
   const structured = !!(item.sequence || item.matching);
   const blanks = blankAnswers(item);
-  const hint = hintText(item, t);
+  const hint = item.essay ? [] : hintText(item, t);
+  const grade = (self: boolean) => setAnswers({ ...answers, [item.id]: { ...ans, self } });
   const hintOpen = !!hints[item.id];
   const toggleHint = () => {
     const nextHints = { ...hints };
@@ -457,7 +505,9 @@ function TestRunner({
   const setBlank = (i: number, value: string) =>
     setAnswers({ ...answers, [item.id]: { ...ans, labels: { ...ans.labels, [`b${i}`]: value } } });
   const textParts = blanks ? item.text.split(BLANK) : [];
-  const canCheck = blanks
+  const canCheck = item.essay
+    ? true
+    : blanks
     ? blanks.every((_, i) => ans.labels?.[`b${i}`]?.trim())
     : structured
     ? item.options.every((o) => ans.slots?.[o.key])
@@ -719,7 +769,45 @@ function TestRunner({
               );
             })}
           </div>
-        ) : blanks ? null : (
+        ) : blanks ? null : item.essay ? (
+          <div className="flex flex-col gap-3">
+            <label htmlFor="essay" className="text-sm font-bold text-slate-700 dark:text-slate-300">{t("essayYourAnswer")}</label>
+            <textarea
+              id="essay"
+              value={ans.typed}
+              disabled={checked}
+              rows={5}
+              onChange={(e) => setAnswers({ ...answers, [item.id]: { ...ans, typed: e.target.value } })}
+              className="px-4 py-3 rounded-xl border-2 border-slate-200 dark:border-slate-700 bg-transparent text-base leading-relaxed text-slate-900 dark:text-slate-100 focus:border-blue-600 outline-none resize-y"
+            />
+            {checked && (
+              <div className="flex flex-col gap-3 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 p-4">
+                <p className="text-xs font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">{t("essayModel")}</p>
+                <p className="text-sm leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-line">{item.textAnswer}</p>
+                {!wasRevealed && (
+                  <div className="flex gap-2" role="group" aria-label={t("essaySelfGrade")}>
+                    <button
+                      type="button"
+                      aria-pressed={ans.self === true}
+                      onClick={() => grade(true)}
+                      className={`flex-1 min-h-11 rounded-xl border-2 font-bold text-sm ${ans.self === true ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-600/50 text-emerald-700 dark:text-emerald-400"}`}
+                    >
+                      {t("essayKnew")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={ans.self === false}
+                      onClick={() => grade(false)}
+                      className={`flex-1 min-h-11 rounded-xl border-2 font-bold text-sm ${ans.self === false ? "border-red-600 bg-red-600 text-white" : "border-red-600/50 text-red-700 dark:text-red-400"}`}
+                    >
+                      {t("essayDidnt")}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
           <div className="flex flex-col gap-2">
             <label htmlFor="typed" className="text-sm font-bold text-slate-700 dark:text-slate-300">{t("answer")}</label>
             <input
@@ -744,7 +832,7 @@ function TestRunner({
 
         <div className="flex items-center justify-between gap-3 pt-1">
           <span aria-live="polite" className={`text-sm font-bold ${right ? "text-emerald-600" : wasRevealed ? "text-amber-600" : "text-red-600"}`}>
-            {checked ? (wasRevealed ? t("testRevealed") : right ? t("testRight") : t("testWrong")) : ""}
+            {checked ? (wasRevealed ? t("testRevealed") : item.essay && ans.self === undefined ? "" : right ? t("testRight") : t("testWrong")) : ""}
           </span>
           {!checked && (
             <button
